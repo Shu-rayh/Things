@@ -62,6 +62,7 @@ class IdentityDB:
                 if len(p["sigs"]) < SAMPLES_TO_DECIDE:
                     o["uid"] = None          # still deciding
                     o["returning"] = False
+                    o["name"] = None
                     continue
                 self._resolve(tid, o["label"], p["sigs"], now)
                 del self.pending[tid]
@@ -72,6 +73,7 @@ class IdentityDB:
                 a["sig_n"] += 1
             o["uid"] = a["uid"]
             o["returning"] = a["returning"]
+            o["name"] = a["name"]
         for tid in list(self.pending):
             if tid not in seen:
                 del self.pending[tid]
@@ -98,6 +100,7 @@ class IdentityDB:
             "uid": uid, "sighting_id": cur.lastrowid,
             "start": now, "last_seen": now, "returning": returning,
             "sig_sum": mean_sig.copy(), "sig_n": 1,
+            "name": self.get_name(uid),
         }
     def _find_match(self, label, sig, busy):
         rows = self.conn.execute(
@@ -139,8 +142,12 @@ class IdentityDB:
         self.conn.commit()
 
     def rename(self, uid, name):
+        name = name.strip() or None
         self.conn.execute("UPDATE identities SET name = ? WHERE uid = ?", (name, uid))
         self.conn.commit()
+        for a in self.active.values():
+            if a["uid"] == uid:
+                a["name"] = name
     def get_name(self, uid):
         row = self.conn.execute(
             "SELECT name FROM identities WHERE uid = ?", (uid,)).fetchone()
