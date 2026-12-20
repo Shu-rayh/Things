@@ -7,7 +7,7 @@ from db import IdentityDB
 WINDOW = "Identity Tracker"
 TRAIL_LENGTH = 40 #
 model = YOLO("yolov8n.pt")
-state = {"click": None, "naming_uid": None, "text": ""}
+state = {"click": None, "naming_uid": None, "text": "", "show_trails": True}
 trails = {}
 
 def on_mouse(event, x, y, flags, param):
@@ -51,11 +51,11 @@ def update_trails(objects):
         points = trails.setdefault(o["uid"], deque(maxlen=TRAIL_LENGTH))
         points.append(centre)
         seen.add(o["uid"])
-        for uid in list(trails):
-            if uid not in seen:
-                trails[uid].popleft()
-                if not trails[uid]:
-                    del trails[uid]
+    for uid in list(trails):
+        if uid not in seen:
+            trails[uid].popleft()
+            if not trails[uid]:
+                del trails[uid]
 
 def draw_trails(frame):
     for uid, points in trails.items():
@@ -119,10 +119,10 @@ def draw_bar(frame):
     h, w = frame.shape[:2]
     cv2.rectangle(frame, (0, h - 35), (w, h), (0, 0, 0), -1)
     if state["naming_uid"] is not None:
-        msg = f'Name for #{state["naming_uid"]}: {sate["text"]}_ (Enter = save, Esc = cancel)'
+        msg = f'Name for #{state["naming_uid"]}: {state["text"]}_ (Enter = save, Esc = cancel)'
         cv2.putText(frame, msg, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
     else:
-        cv2.putText(frame, "Click an object to name it | q = quit", (10, h -12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+        cv2.putText(frame, "Click an object to name it | t = trails | q = quit", (10, h -12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
         
 def main():
     db = IdentityDB()
@@ -157,6 +157,7 @@ def main():
         cap.release()
         cv2.destroyAllWindows()
         db.close()
-    if __name__ == "__main__":
-        main()
+        
+if __name__ == "__main__":
+    main()
         
