@@ -6,9 +6,12 @@ from ultralytics import YOLO
 from db import IdentityDB
 WINDOW = "Identity Tracker"
 TRAIL_LENGTH = 40 #
+HEAT_SCALE = 8
+HEAT_FADE = 0.997 #
 model = YOLO("yolov8n.pt")
-state = {"click": None, "naming_uid": None, "text": "", "show_trails": True}
+state = {"click": None, "naming_uid": None, "text": "", "show_trails": True, "show_heat": True}
 trails = {}
+heat = {"grid": None}
 
 def on_mouse(event, x, y, flags, param):
     if event == cv2.EVENT_LBUTTONDOWN:
@@ -33,6 +36,41 @@ def track_frame(frame):
             "box": tuple(map(int, box)),
         })
     return objects
+
+def update_heat(frame, objects):
+    """Warm up the spots where objects are right now, and cool everything a little bit"""
+    h, w = frame.shape[:2]
+    if heat["grid"] is None:
+        heat["grid"] = np.zeros((h // HEAT_SCALE, w // HEAT_SCALE), np.float32)
+    heat["grid"] *= HEAT_FADE
+    glow = np.zeros_like(heat["grid"])
+    for o in objects:
+        if o["uid"] is None:
+            continue
+        x1, y1, x2, y2 = o["box"]
+        centre = ((x1 + x2) // 2 // HEAT_SCALE, (y1 + y2) // 2 // HEAT_SCALE)
+        radius = max(3, (x2 - x1) // 4 // HEAT_SCALE)
+        cv2.circle(glow, centre, radius, 0.05, -1)
+    heat["grid"] += glow
+
+def draw_heat(frame):
+    grid = heat["grid"]
+    if grid is None:
+        return
+    smooth = cv2.GaussianBlur(grid, (0, 0), 3)
+    peak = smooth.max()
+    if peak < 0.01:
+        return
+    
+    level = np.clip(smooth / peak, 0, 1)
+    level = (level * 255).astype(np.uint8)
+    colours = cv2.applyColorMap(level, cv2.COLORMAP_JET)
+    h, w = frame.shape[:2]
+    colours = cv2.resize(colours, (w, h))
+    level = cv2.resize(level, (w, h))
+    blended = cv2.addWeighted(frame, 0.5, colours, 0.5, 0)
+    warm = (level > 25)[:, :, None]
+    frame[:] = np.where(warm, blended, frame)
 
 def trail_color(uid):
     """Give each object its own colour, always the same one for the same uid."""
@@ -103,6 +141,10 @@ def handle_key(key, db):
     if state["naming_uid"] is None:
         if key == ord("t"):
             state["show_trails"] = not state["show_trails"]
+        elif key == ord("h"):
+            state["show_heat"] = not state["show_heat"]
+        elif key == ord("c"):
+            heat["grid"] = None
         return key == ord("q")
     if key in (13, 10):
         db.rename(state["naming_uid"], state["text"])
@@ -122,7 +164,7 @@ def draw_bar(frame):
         msg = f'Name for #{state["naming_uid"]}: {state["text"]}_ (Enter = save, Esc = cancel)'
         cv2.putText(frame, msg, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
     else:
-        cv2.putText(frame, "Click an object to name it | t = trails | q = quit", (10, h -12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+        cv2.putText(frame, "Click an object to name it | t = trails | h = heatmap | c = clear heat | q = quit", (10, h -12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
         
 def main():
     db = IdentityDB()
@@ -139,7 +181,9 @@ def main():
             objects = db.update(objects, frame)
             handle_click(objects)
             update_trails(objects)
-
+            update_heat(frame, objects)
+            if state["show_heat"]:
+                draw_heat(frame)
             if state["show_trails"]:
                 draw_trails(frame)
             draw(frame, objects)
