@@ -19,7 +19,7 @@ def on_mouse(event, x, y, flags, param):
         
 def track_frame(frame):
     """Return a list of tracked objects for one frame."""
-    result = model.track(frame, persist=True, conf=0.4, verbose=False)[0]
+    result = model.track(frame, persist=True, conf=0.4, imgsz=320, verbose=False)[0]
     objects = []
     if result.boxes.id is None:
         return objects
@@ -38,7 +38,7 @@ def track_frame(frame):
     return objects
 
 def update_heat(frame, objects):
-    """Warm up the spots where objects are right now, and cool everything a little bit"""
+    """Warm up the spots where objects are right now, and cool everything a little."""
     h, w = frame.shape[:2]
     if heat["grid"] is None:
         heat["grid"] = np.zeros((h // HEAT_SCALE, w // HEAT_SCALE), np.float32)
@@ -48,29 +48,22 @@ def update_heat(frame, objects):
         if o["uid"] is None:
             continue
         x1, y1, x2, y2 = o["box"]
-        centre = ((x1 + x2) // 2 // HEAT_SCALE, (y1 + y2) // 2 // HEAT_SCALE)
-        radius = max(3, (x2 - x1) // 4 // HEAT_SCALE)
-        cv2.circle(glow, centre, radius, 0.05, -1)
+        centre = ((x1 + y1) // 2 // HEAT_SCALE, (y1 + y2) // 2 // HEAT_SCALE)
+        radius = max(2, (x2 - x1) // 10 // HEAT_SCALE)
+        cv2.circle(glow, centre, radius, 0.1, -1)
     heat["grid"] += glow
-
+    
 def draw_heat(frame):
     grid = heat["grid"]
     if grid is None:
         return
-    smooth = cv2.GaussianBlur(grid, (0, 0), 3)
-    peak = smooth.max()
-    if peak < 0.01:
-        return
-    
-    level = np.clip(smooth / peak, 0, 1)
-    level = (level * 255).astype(np.uint8)
-    colours = cv2.applyColorMap(level, cv2.COLORMAP_JET)
+    smooth = cv2.GaussianBlur(grid, (0, 0), 2)
+    peak = max(smooth.max(), 2.0)       # stops a quick pass turning bright red
+    level = (np.clip(smooth / peak, 0, 1) * 255).astype(np.uint8)
+    colours = cv2.applyColorMap(level, cv2.COLORMAP_INFERNO)   # black > purple > orange > yellow
     h, w = frame.shape[:2]
-    colours = cv2.resize(colours, (w, h))
-    level = cv2.resize(level, (w, h))
-    blended = cv2.addWeighted(frame, 0.5, colours, 0.5, 0)
-    warm = (level > 25)[:, :, None]
-    frame[:] = np.where(warm, blended, frame)
+    colours = cv2.resize(colours, (w, h), interpolation=cv2.INTER_LINEAR)
+    cv2.addWeighted(frame, 1.0, colours, 0.7, 0, dst=frame) 
 
 def trail_color(uid):
     """Give each object its own colour, always the same one for the same uid."""
@@ -79,14 +72,17 @@ def trail_color(uid):
     return tuple(int(c) for c in bgr)
 
 def update_trails(objects):
-    """Add each object's current centre to its tail, and shrink tails of missing objects. """
+    """Add each object's smoothed centre to its tail, and shrink tails of missing objects."""
     seen = set()
     for o in objects:
         if o["uid"] is None:
             continue
         x1, y1, x2, y2 = o["box"]
-        centre = ((x1 + x2) // 2, (y1 + y2) // 2)
+        centre = ((x1 + x2) / 2, (y1 + y2) / 2)
         points = trails.setdefault(o["uid"], deque(maxlen=TRAIL_LENGTH))
+        if points:                                   # blend with the last spot to remove jitter
+            lx, ly = points[-1]
+            centre = (lx * 0.6 + centre[0] * 0.4, ly * 0.6 + centre[1] * 0.4)
         points.append(centre)
         seen.add(o["uid"])
     for uid in list(trails):
@@ -98,13 +94,16 @@ def update_trails(objects):
 def draw_trails(frame):
     for uid, points in trails.items():
         base = trail_color(uid)
-        pts = list(points)
+        pts = [(int(x), int(y)) for x, y in points]
         for i in range(1, len(pts)):
             strength = i / len(pts)
-            color = tuple(int(c * strength) for c in base)
-            thickness = max(1, int(1 + strength * 4))
-            cv2.line(frame, pts[i - 1], pts[i], color, thickness)
-
+            color = tuple(int(c * (0.3 + 0.7 * strength)) for c in base)
+            thickness = max(1, int(1 + strength * 3))
+            cv2.line(frame, pts[i - 1], pts[i], color, thickness, cv2.LINE_AA)
+        if pts:
+            cv2.circle(frame, pts[-1], 4, base, -1, cv2.LINE_AA)   # bright dot at the head
+            
+                
 def draw(frame, objects):
     for o in objects:
         x1, y1, x2, y2 = o["box"]
@@ -169,6 +168,8 @@ def draw_bar(frame):
 def main():
     db = IdentityDB()
     cap = cv2.VideoCapture(0) #
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480 )
     cv2.namedWindow(WINDOW)
     cv2.setMouseCallback(WINDOW, on_mouse)
     prev = time.time()
